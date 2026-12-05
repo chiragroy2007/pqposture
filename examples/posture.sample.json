@@ -1,0 +1,91 @@
+{
+  "_note": "Illustrative example of the pqposture report format only. This is NOT a captured scan of real endpoints; no live-endpoint results are claimed anywhere in this repository. Generate a real report with: pqposture probe host[:port] --json report.json",
+  "schema_version": 1,
+  "generated_utc": "1970-01-01T00:00:00+00:00",
+  "classifier_table_version": "pqposture-classifier-2",
+  "nist_ir_8547": {
+    "deprecated_after": 2030,
+    "disallowed_after": 2035
+  },
+  "targets": [
+    {
+      "target": "illustrative-endpoint.example:443",
+      "verdict": "PREFERRED-PQ",
+      "confidence": "HIGH",
+      "key_exchange": {
+        "probes": {
+          "hybrid_only": {
+            "accepted": true,
+            "alert": null,
+            "detail": "server selected group via HelloRetryRequest",
+            "variance": false,
+            "negotiated_group": {
+              "codepoint": 4588,
+              "name": "X25519MLKEM768",
+              "category": "hybrid",
+              "fips_ref": "FIPS 203 (ML-KEM-768) + RFC 7748 (X25519)"
+            }
+          },
+          "classical_only": {
+            "accepted": true,
+            "alert": null,
+            "detail": "server selected group via HelloRetryRequest",
+            "variance": false,
+            "negotiated_group": {
+              "codepoint": 29,
+              "name": "X25519",
+              "category": "classical",
+              "fips_ref": "RFC 7748",
+              "nist_ir_8547": {
+                "deprecated_after": 2030,
+                "disallowed_after": 2035
+              }
+            }
+          },
+          "pure_pq_only": {
+            "accepted": false,
+            "alert": 40,
+            "detail": "fatal alert: handshake_failure",
+            "variance": false,
+            "negotiated_group": null
+          },
+          "default": {
+            "accepted": true,
+            "alert": null,
+            "detail": "server selected group via HelloRetryRequest",
+            "variance": false,
+            "negotiated_group": {
+              "codepoint": 4588,
+              "name": "X25519MLKEM768",
+              "category": "hybrid",
+              "fips_ref": "FIPS 203 (ML-KEM-768) + RFC 7748 (X25519)"
+            }
+          }
+        },
+        "default_negotiated": {
+          "codepoint": 4588,
+          "name": "X25519MLKEM768",
+          "category": "hybrid",
+          "fips_ref": "FIPS 203 (ML-KEM-768) + RFC 7748 (X25519)"
+        }
+      },
+      "authentication": {
+        "verdict": "CLASSICAL-SIGNED",
+        "signature_oid": "1.2.840.113549.1.1.11",
+        "signature_name": "sha256WithRSAEncryption",
+        "detail": "illustrative only; not a captured handshake",
+        "chain_validated": true,
+        "signature": {
+          "oid": "1.2.840.113549.1.1.11",
+          "name": "sha256WithRSAEncryption",
+          "category": "classical",
+          "fips_ref": "RFC 8017 (RSA)",
+          "nist_ir_8547": {
+            "deprecated_after": 2030,
+            "disallowed_after": 2035
+          }
+        }
+      }
+    }
+  ]
+}
