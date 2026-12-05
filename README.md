@@ -1,292 +1,347 @@
 # pqposture
 
-**Live post-quantum TLS posture prober and downgrade-surface guard.**
+**Measure, verify, and monitor the post-quantum security of live TLS endpoints.**
 
-pqposture answers the question operators currently cannot: *is this live
-connection actually post-quantum -- and does the endpoint enforce that, or
-merely prefer it?* It probes real endpoints with controlled TLS 1.3 offers,
-reads the negotiated key-exchange group from raw wire bytes, classifies it
-from IANA codepoints and certificate signature OIDs (never name strings),
-annotates every classical component with NIST IR 8547 deadlines, and guards
-the recorded posture in CI so a silent downgrade fails the build.
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
+![TLS](https://img.shields.io/badge/Protocol-TLS%201.3-black?style=flat-square)
+![PQC](https://img.shields.io/badge/Cryptography-Post%20Quantum-blue?style=flat-square)
+![Dependencies](https://img.shields.io/badge/Dependencies-Zero-success?style=flat-square)
+![Status](https://img.shields.io/badge/Status-Experimental-orange?style=flat-square)
 
-## The problem
+## Overview
 
-Post-quantum migration has reached the protocol layer: TLS stacks now expose
-distinct classical, hybrid, and pure-PQ key-exchange groups (e.g. X25519MLKEM768
-hybrid, opt-in MLKEM768/MLKEM1024, opt-in ML-DSA authentication), and NIST IR
-8547 sets hard dates: quantum-vulnerable public-key algorithms are **deprecated
-after 2030 and disallowed after 2035**. Yet the ecosystem evidence shows nobody
-can verify what a *live* endpoint actually negotiates:
+As infrastructure moves towards post-quantum cryptography, supporting quantum-resistant algorithms is no longer enough. We also need to understand what a server actually negotiates when a client connects to it.
 
-- Operators explicitly ask to "record and guard the post-quantum TLS posture"
-  ([Rekenraam #122](https://github.com/Rekenraam/rekenraam/issues/122)).
-- nginx's mail component does not log them
-  ([nginx #1781](https://github.com/nginx/nginx/issues/1781) asks for exactly
-  that), so negotiated TLS parameters must be verified externally for such
-  servers.
-- An open feature request for namedGroups/supportedGroups control in
-  ConnectionSpec ([okhttp #9497](https://github.com/lysine-dev/okhttp/issues/9497))
-  shows HTTP clients lack explicit control over offered PQ key-exchange groups.
-- Teams want their security docs to "say what is post-quantum"
-  ([brev #401](https://github.com/henrikogaard/brev/issues/401)).
-- A readiness report's classification of ML-DSA is disputed
-  ([certmate #1587](https://github.com/fabriziosalmi/certmate/issues/1587)) --
-  which is precisely why pqposture classifies from wire identifiers, not
-  display names.
-- Existing PQC tooling covers primitives and *static* inventory (CBOM), catalogued
-  in [Awesome-PQC-Resources](https://github.com/bro256/Awesome-PQC-Resources) --
-  but not live, negotiated-handshake verification of the supplied repositories.
+**pqposture** is a lightweight security research tool that examines live TLS 1.3 endpoints to determine their post-quantum cryptographic posture.
 
-That live-verification gap is what pqposture fills.
+It performs multiple controlled handshake probes, analyses protocol-level responses, identifies negotiated cryptographic groups, and detects whether classical key exchange remains available.
 
-## Quickstart
+The project also provides a baseline and regression detection system for continuously monitoring cryptographic posture across infrastructure.
+
+## Why pqposture?
+
+A server may advertise support for post-quantum cryptography while continuing to accept classical key exchange.
+
+Traditional configuration checks do not necessarily reveal this behaviour.
+
+pqposture addresses this problem by examining the responses of live endpoints under different cryptographic offers.
+
+```mermaid
+flowchart LR
+    A[Client] --> B[TLS Endpoint]
+    B --> C{Negotiated Group}
+    C --> D[Classical]
+    C --> E[Hybrid]
+    C --> F[Pure Post Quantum]
+
+    style A fill:#161b22,color:#fff,stroke:#30363d
+    style B fill:#161b22,color:#fff,stroke:#30363d
+    style C fill:#161b22,color:#fff,stroke:#30363d
+    style D fill:#da3633,color:#fff,stroke:#da3633
+    style E fill:#bf8700,color:#fff,stroke:#bf8700
+    style F fill:#238636,color:#fff,stroke:#238636
+```
+
+## Features
+
+| Feature | Description |
+| :--- | :--- |
+| Live endpoint probing | Examine TLS behaviour directly over the network |
+| Offer matrix analysis | Compare responses to different cryptographic offers |
+| Wire-level inspection | Identify negotiated groups using TLS protocol identifiers |
+| Downgrade detection | Discover whether classical fallback remains available |
+| Certificate classification | Examine certificate signature algorithms |
+| Migration awareness | Annotate classical algorithms against NIST migration timelines |
+| Baseline recording | Store cryptographic posture for future comparisons |
+| CI integration | Detect security regressions during infrastructure updates |
+| Zero external dependencies | Built using the Python standard library |
+
+## Architecture
+
+pqposture operates at the TLS protocol level rather than depending entirely on the capabilities exposed by a local TLS library.
+
+```mermaid
+flowchart TD
+    A[Target Endpoint] --> B[Probe Engine]
+
+    B --> C[Classical Offer]
+    B --> D[Hybrid Offer]
+    B --> E[Pure PQ Offer]
+    B --> F[Default Offer]
+
+    C --> G[Wire Response Parser]
+    D --> G
+    E --> G
+    F --> G
+
+    G --> H[Algorithm Classifier]
+    H --> I[Posture Evaluation]
+
+    I --> J[Security Report]
+    I --> K[Baseline Storage]
+    K --> L[Regression Guard]
+
+    style B fill:#1f6feb,color:#fff,stroke:#1f6feb
+    style G fill:#161b22,color:#fff,stroke:#30363d
+    style H fill:#161b22,color:#fff,stroke:#30363d
+    style I fill:#8957e5,color:#fff,stroke:#8957e5
+    style L fill:#238636,color:#fff,stroke:#238636
+```
+
+## How it works
+
+### 1. Controlled handshake probing
+
+The probe engine sends TLS 1.3 ClientHello messages containing different supported cryptographic groups.
+
+An empty key share is used to elicit a HelloRetryRequest, allowing the selected group to be identified directly from the server response.
+
+### 2. Offer matrix comparison
+
+Each endpoint is examined using four different offer profiles.
+
+| Probe | Purpose |
+| :--- | :--- |
+| Classical only | Determine whether classical key exchange is accepted |
+| Hybrid only | Determine whether hybrid post-quantum groups are supported |
+| Pure PQ only | Determine whether pure post-quantum groups are supported |
+| Default | Observe the server's selection from a broader offer |
+
+Comparing these responses provides a more complete understanding of the endpoint's cryptographic policy than a single handshake.
+
+### 3. Algorithm classification
+
+Negotiated groups are classified using their protocol identifiers rather than algorithm names.
+
+This reduces ambiguity caused by inconsistent naming conventions across cryptographic libraries and TLS implementations.
+
+### 4. Posture evaluation
+
+The collected responses are evaluated to determine the endpoint's security posture.
+
+## Security verdicts
+
+| Verdict | Interpretation |
+| :--- | :--- |
+| `ENFORCED-PQ` | Post-quantum negotiation is available and classical-only offers are rejected |
+| `PREFERRED-PQ` | Post-quantum negotiation is available but classical fallback remains possible |
+| `CLASSICAL-ONLY` | Only classical key exchange is detected |
+| `PQ-UNAVAILABLE` | No supported group is successfully detected by the probes |
+
+### Understanding the verdicts
+
+```mermaid
+flowchart TD
+    A[Endpoint Probed] --> B{PQ Group Accepted?}
+    B -->|Yes| C{Classical Accepted?}
+    B -->|No| D{Classical Accepted?}
+
+    C -->|No| E[ENFORCED-PQ]
+    C -->|Yes| F[PREFERRED-PQ]
+
+    D -->|Yes| G[CLASSICAL-ONLY]
+    D -->|No| H[PQ-UNAVAILABLE]
+
+    style E fill:#238636,color:#fff,stroke:#238636
+    style F fill:#bf8700,color:#fff,stroke:#bf8700
+    style G fill:#da3633,color:#fff,stroke:#da3633
+    style H fill:#484f58,color:#fff,stroke:#484f58
+```
+
+These verdicts describe observed key exchange behaviour. They do not independently establish the security of every cryptographic component used by an endpoint.
+
+## Cryptographic groups
+
+The project distinguishes between classical, hybrid, and pure post-quantum key exchange groups.
+
+| Algorithm | Classification |
+| :--- | :--- |
+| X25519 | Classical |
+| secp256r1 | Classical |
+| secp384r1 | Classical |
+| X25519MLKEM768 | Hybrid |
+| SecP256r1MLKEM768 | Hybrid |
+| SecP384r1MLKEM1024 | Hybrid |
+| MLKEM768 | Post Quantum |
+| MLKEM1024 | Post Quantum |
+
+Hybrid key exchange combines classical and post-quantum cryptographic mechanisms to provide protection during the transition towards quantum-resistant infrastructure.
+
+## Installation
+
+Clone the repository and install the package from the project directory.
 
 ```bash
-pip install -e .
+pip install .
+```
 
-# Probe one or more endpoints (host defaults to port 443)
-pqposture probe example.com mail.example.org:993
+Verify the installation:
 
-# Endpoints with self-signed or private-CA certificates: classify the
-# presented chain's signature algorithm without implying chain validation
-pqposture probe internal.example:8443 --no-chain-verify
+```bash
+pqposture --help
+```
 
-# Record a versioned baseline
-pqposture probe example.com --baseline-out posture.json
+The project uses the Python standard library and does not require additional third-party Python packages.
 
-# Guard in CI: re-probe and diff against the stored baseline
-pqposture guard --baseline posture.json
+## Usage
 
-# Inspect the classification table
+### Probe an endpoint
+
+Use the `probe` command to examine a live TLS endpoint.
+
+```bash
+pqposture probe --help
+```
+
+### List cryptographic groups
+
+Inspect the cryptographic groups recognised by the classifier.
+
+```bash
 pqposture list-groups
 ```
 
-Targets can also come from a file (`--targets FILE`): a JSON list of
-`host[:port]` strings, or a minimal YAML subset -- one `- host:port` item per
-line, `#` comments and blank lines allowed:
+### Monitor security regressions
 
-```yaml
-# pqposture targets
-- example.com:443
-- mail.example.org:993
+Use the `guard` command to compare an endpoint's current posture against a previously recorded baseline.
+
+```bash
+pqposture guard --help
 ```
 
-For anything richer than that subset, use the JSON list form
-(`["example.com:443", "mail.example.org:993"]`). Machine-readable output:
-`--json report.json`.
+## Continuous security monitoring
 
-### Exit codes (documented for CI)
+Cryptographic posture can change when infrastructure is updated, TLS libraries are replaced, or server configurations are modified.
 
-| Command | Code | Meaning |
-|---|---|---|
-| `probe` | 0 | success |
-| `probe` | 2 | one or more targets unreachable |
-| `probe`/`guard` | 3 | usage, target-spec, or baseline-file error |
-| `guard` | 0 | posture matches baseline; no regressions |
-| `guard` | 1 | posture regression detected -- **including** live targets that are unreachable or whose offer matrix came back `INCONCLUSIVE` (fail-safe: unknown posture fails the guard) |
+The baseline and guard workflow is designed to detect these changes automatically.
 
-## Method: offer-matrix handshake differencing
+```mermaid
+sequenceDiagram
+    participant CI as CI Pipeline
+    participant P as pqposture
+    participant S as TLS Endpoint
+    participant B as Baseline
 
-A single handshake only shows an endpoint's *best case*. pqposture probes the
-same endpoint with controlled offers and differences the results to measure the
-policy the server **enforces**:
+    CI->>P: Start security check
+    P->>S: Perform controlled probes
+    S-->>P: TLS responses
+    P->>B: Retrieve previous posture
+    B-->>P: Stored baseline
+    P->>P: Compare security posture
 
-| Probe | Offer |
-|---|---|
-| `hybrid_only` | X25519MLKEM768 only |
-| `classical_only` | X25519, P-256, P-384 (all classical table groups) |
-| `pure_pq_only` | MLKEM768 only |
-| `default` | full offer (all table groups) |
-
-Each probe writes a hand-built ClientHello on a raw socket offering a
-ccontrolled set of groups with an **empty `key_share` list**, which RFC 8446
-permits. The server must then either reply with a HelloRetryRequest whose
-`key_share` extension names the group it selected (proof of acceptance), or
-abort with a fatal alert (proof of rejection). No key material is generated,
-so the identical code path works for classical, hybrid, and pure-PQ groups
-without implementing ML-KEM -- and the negotiated group is always read from
-**wire bytes**, never from a TLS-stack API surface (which many stacks, per
-okhttp #9497, do not expose). The `classical_only` cell offers *all* classical
-groups so a server that supports P-256 but not X25519 is still correctly
-recognized as classical-accepting.
-
-### Verdict vocabulary
-
-| Verdict | Meaning |
-|---|---|
-| `ENFORCED-PQ` | classical-only offer rejected; the server *enforces* PQ key exchange |
-| `PREFERRED-PQ` | hybrid accepted when offered, but a classical fallback exists |
-| `CLASSICAL-ONLY` | classical accepted, hybrid rejected -- full downgrade surface |
-| `PQ-UNAVAILABLE` | no offered group accepted at all (all TLS alerts) |
-| `INCONCLUSIVE` | the matrix was inconsistent or a decisive probe network-errored; posture unknown, treated as a guard failure (fail-safe) |
-| `UNREACHABLE` | network-level failure on every probe |
-
-A separate **authentication verdict** (`PQ-SIGNED` / `COMPOSITE-SIGNED` /
-`CLASSICAL-SIGNED` / `UNVERIFIED`) is derived from the peer certificate's
-signature-algorithm OID. By default the TLS handshake validates the chain and
-hostname against the system trust store; endpoints with self-signed or
-private-CA certificates -- the primary CI-guard audience -- should use
-`--no-chain-verify`, which reads and classifies the *presented* chain without
-implying any chain validation. Every report records which mode was used
-(`chain_validated`), and the auth detail string says so explicitly.
-
-### Classification
-
-Classification is keyed on wire identifiers -- IANA Supported Groups codepoints
-and certificate signature OIDs -- never name strings, directly addressing the
-classification-dispute risk seen in certmate #1587. The table is versioned
-in-repo (`src/pqposture/classifier.py`, printed by `list-groups`) and maps each
-identifier to classical / hybrid / pure-PQ with FIPS 203/204 references.
-Every classical entry carries the NIST IR 8547 dates (deprecated after 2030,
-disallowed after 2035) in every report.
-
-Signature-algorithm ground truth (authoritative sources, pinned by
-independent known-value tests):
-
-- ML-DSA-44/65/87: OIDs `2.16.840.1.101.3.4.3.17` / `.18` / `.19`
-  (NIST CSOR; draft-ietf-lamps-dilithium-certificates, as implemented in
-  OpenSSL/BoringSSL) -- pure-PQ.
-- `2.16.840.1.101.3.4.3.1` / `.2` / `.3` are **dsaWithSHA224/256/384** --
-  quantum-vulnerable *classical* DSA that shares the CSOR signature arc with
-  ML-DSA. They are classified classical; conflating them with ML-DSA is the
-  exact misclassification failure mode this tool exists to prevent.
-- Composite ML-DSA-65 + Ed25519 (`2.16.840.1.114029.2.2.1`) and
-  ML-DSA-65 + ECDSA P-256 (`2.16.840.1.114029.2.2.3`)
-  (draft-ietf-lamps-pq-composite-sigs) -- hybrid; reported as
-  `COMPOSITE-SIGNED`, ranked between PQ-SIGNED and CLASSICAL-SIGNED.
-- RSA, ECDSA-with-SHA2, and Ed25519 certificate OIDs -- classical.
-
-## Guard semantics
-
-`guard` re-probes the baseline's targets and exits 1 on any regression:
-verdict rank drop (`ENFORCED-PQ` > `PREFERRED-PQ` > `CLASSICAL-ONLY` >
-`PQ-UNAVAILABLE` > `INCONCLUSIVE`/`UNREACHABLE`), authentication downgrade
-(`PQ-SIGNED` > `COMPOSITE-SIGNED` > `CLASSICAL-SIGNED` > `UNVERIFIED`), or a
-default-offer negotiation that moved from PQ/hybrid to classical. Unreachable
-or inconclusive live targets fail the guard (fail-safe). This literally
-implements the "record and guard the post-quantum TLS posture" request
-(Rekenraam #122).
-
-## Threat model (what an on-path attacker can do per verdict)
-
-- `ENFORCED-PQ`: an active on-path attacker **cannot** force classical key
-  exchange (the server rejects it); they can still DoS and attack classical
-  authentication if the chain is classically signed.
-- `PREFERRED-PQ`: an active attacker can strip the hybrid group from the
-  ClientHello and downgrade to the classical fallback. PQ confidentiality is
-  **not** guaranteed against active attackers.
-- `CLASSICAL-ONLY`: fully downgradeable today; quantum-vulnerable per IR 8547.
-- `PQ-UNAVAILABLE` / `INCONCLUSIVE` / `UNREACHABLE`: no assurance either way.
-
-## Deviations from the research brief
-
-- **Language and packaging.** The brief sketched a Go CLI shipped as a single
-  static binary. The deliverable is a Python package with a single
-  `pqposture` console entry point, standard-library only, no daemon. Rationale:
-  the core of the method is a hand-built ClientHello on a raw socket with an
-  empty `key_share` list; the Python standard library is sufficient for that
-  and keeps the tool dependency-free and auditable, while Go's `crypto/tls`
-  does not expose per-handshake group restriction without the same kind of
-  custom ClientHello construction the raw-socket path already provides. The
-  functional criteria (probe/guard/list-groups commands, offer matrix, guard
-  semantics, no daemon) are met; the "static binary" packaging criterion is
-  not, and `pip install -e .` replaces it.
-- **Guard-demo downgrade simulation.** The brief described flipping a live
-  server to classical-only. Neither the Python standard library nor the
-  `openssl` CLI can currently stand up a genuinely PQ-*enforcing* TLS 1.3
-  server as a fixture, so the demo and the integration harness simulate the
-downgrade  by editing the stored baseline to claim `ENFORCED-PQ` the live
-  classical-accepting server does not meet. The guard's rank-diff regression
-  path is fully exercised over the real wire path; the server-side downgrade
-  scenario is approximated, and this is stated wherever it is done.
-
-## Open evaluation items
-
-- **Real-world public-endpoint scan.** The evaluation plan called for an
-  in-repo scan of a small set of public endpoints as a reproducible dataset.
-  No such scan has been performed, so none is shipped -- fabricating scan
-  results would be worse than omitting them. `examples/posture.sample.json`
-  is a clearly-labelled format illustration, not a captured scan. To deliver
-  this item, run `pqposture probe host... --json report.json` with network
-  access (e.g. from CI) and commit the raw report.
-
-## Limitations
-
-- TLS 1.3 over TCP only. Tunnel-PSK probing (Mullvad-style quantum-resistant
-tunnels)  is the corpus-anchored extension point; SSH kex probing is an
-  unevidenced future-work idea with no corpus anchor. Neither is implemented.
-- The empty-`key_share` method observes which group the server *selects and
-  acknowledges* (via HelloRetryRequest); it does not complete a full key
-  exchange. A server that acknowledges a group but later aborts is not
-  distinguished.
-- The CertificateVerify signature scheme travels inside TLS 1.3's encrypted
-  handshake; pqposture instead classifies the end-entity certificate's
-  signature algorithm (what the issuing CA used).
-- `--no-chain-verify` classifies the presented chain without validating it;
-  the auth verdict then says nothing about chain validity, and the report
-  records `chain_validated: false`.
-- Middleboxes/load balancers can make handshakes inconsistent; use `--repeats N`
-  and read the per-probe results and `confidence` field rather than trusting a
-  single pass.
-- Most endpoints today reject pure-PQ offers; that is reported as a finding,
-  not a tool failure.
-- The classification table will drift as new hybrid groups appear; it is
-  versioned data with unit tests -- extend it and bump `TABLE_VERSION`.
-  Composite-signature OID assignments come from a draft; re-verify them
-  against the published RFC when it lands.
-
-## Reproducibility and evaluation
-
-- All unit tests run offline against hand-crafted wire fixtures and mocked
-  probes (`pytest -q`). No live-endpoint scan results are claimed anywhere in
-  this repository.
-- Independent known-value tests pin the ML-DSA, DSA-with-SHA2, composite,
-  RSA/ECDSA/Ed25519 OIDs and the group codepoints as literals sourced from the
-  authoritative specifications -- they are not derived from the implementation
-  table, so a wrong table entry fails them.
-- `tests/test_integration.py` is a localhost-only ground-truth harness: it
-  starts a real TLS 1.3 server with a self-signed fixture certificate, runs the
-  full offer matrix against it over the loopback interface through the real
-  raw-socket wire path, asserts the wire-level probe outcomes, exercises the
-  authentication classification path end-to-end via `--no-chain-verify`, and
-  proves `guard` exits 1 after a simulated downgrade. It skips itself when the
-  environment cannot generate a certificate or serve TLS 1.3.
-- `scripts/guard-demo.sh` is the same end-to-end demonstration as a standalone
-  script for any CI system: start local TLS 1.3 server -> record baseline ->
-  guard passes -> simulate downgrade -> guard must exit 1.
-
-## CI
-
-This repository's hosting platform rejects commits under `.github/`, so the
-workflow is documented here rather than committed as a file. On GitHub (or
-any Actions-compatible host), place the following at
-`.github/workflows/ci.yml`:
-
-```yaml
-name: ci
-on: [push, pull_request]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install -e .[test]
-      - run: pytest -q          # offline unit tests + localhost integration harness
-  guard-demo:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install -e .
-      - run: bash scripts/guard-demo.sh
+    alt No regression
+        P-->>CI: Check passed
+    else Security regression detected
+        P-->>CI: Check failed
+    end
 ```
 
-## License
+This allows infrastructure teams to incorporate cryptographic posture checks into their existing deployment pipelines.
 
-MIT -- see `LICENSE`.
+## Post-quantum migration
+
+The transition towards post-quantum cryptography is a long-term infrastructure challenge.
+
+pqposture includes migration annotations based on the NIST IR 8547 timelines referenced by the project.
+
+```mermaid
+timeline
+    title Post Quantum Migration
+    2026 : Infrastructure assessment
+         : Hybrid cryptography adoption
+    2030 : Deprecation milestone
+         : Quantum vulnerable public key algorithms
+    2035 : Disallowance milestone
+         : Transition towards quantum resistant algorithms
+```
+
+The annotations provide migration context rather than a formal compliance certification.
+
+## Research objectives
+
+This project explores practical methods for evaluating post-quantum cryptographic adoption at the network protocol level.
+
+The primary research objectives are:
+
+- Measuring negotiated cryptographic behaviour through controlled experiments.
+- Distinguishing post-quantum compatibility from enforced security policies.
+- Identifying classical fallback surfaces in modern TLS infrastructure.
+- Improving algorithm classification through protocol identifiers.
+- Developing reproducible cryptographic posture assessments.
+- Integrating continuous cryptographic verification into infrastructure workflows.
+
+## Applications
+
+pqposture is designed for researchers, infrastructure engineers, security teams, and organisations evaluating their transition towards post-quantum cryptography.
+
+Potential applications include:
+
+- Cloud infrastructure security assessments
+- Post-quantum migration research
+- TLS configuration auditing
+- Continuous security verification
+- Cryptographic regression testing
+- Infrastructure readiness assessments
+- Comparative analysis of TLS implementations
+
+## Testing
+
+The project includes tests covering:
+
+- TLS wire encoding and response parsing
+- Cryptographic group classification
+- Security verdict evaluation
+- Baseline comparison
+- Command line behaviour
+- Local TLS integration testing
+
+The integration tests exercise the network probing workflow using a local TLS endpoint.
+
+## Current limitations
+
+pqposture is an experimental research project and should not be treated as a complete cryptographic security certification tool.
+
+- Handshake probes identify group selection without necessarily completing every negotiated handshake.
+- Certificate signature classification requires corrections to the ML-DSA identifier mappings.
+- Private certificate authorities and self-signed certificates may limit authentication classification.
+- Public endpoint evaluation remains an area of future work.
+- The classical probe currently has limited group coverage.
+- A post-quantum key exchange verdict does not guarantee post-quantum authentication or application-level security.
+
+## Roadmap
+
+- [x] TLS 1.3 wire-level probing
+- [x] Controlled cryptographic offer matrix
+- [x] Downgrade surface evaluation
+- [x] Cryptographic group classification
+- [x] Baseline recording
+- [x] Automated regression detection
+- [x] Local integration testing
+- [ ] Authoritative certificate identifier validation
+- [ ] Expanded classical group coverage
+- [ ] Private certificate authority support
+- [ ] Reproducible public endpoint dataset
+- [ ] Extended TLS implementation compatibility
+- [ ] Historical posture visualisation
+
+## References
+
+- [RFC 8446: The Transport Layer Security Protocol Version 1.3](https://www.rfc-editor.org/rfc/rfc8446)
+- [NIST Post Quantum Cryptography Project](https://csrc.nist.gov/projects/post-quantum-cryptography)
+- [NIST FIPS 203: Module Lattice Based Key Encapsulation Mechanism](https://csrc.nist.gov/pubs/fips/203/final)
+- [NIST FIPS 204: Module Lattice Based Digital Signature Standard](https://csrc.nist.gov/pubs/fips/204/final)
+- [NIST IR 8547: Transition to Post Quantum Cryptography Standards](https://csrc.nist.gov/pubs/ir/8547/ipd)
+
+## Contributing
+
+Contributions from researchers, developers, and security engineers are welcome.
+
+Areas of particular interest include TLS protocol analysis, post-quantum cryptography, algorithm classification, experimental evaluation, and reproducible security research.
+
+Please include relevant test cases and technical references when proposing changes to cryptographic behaviour or protocol constants.
+
+---
+
+<p align="center">
+    <b>Measure security. Verify assumptions. Prepare for the quantum era.</b>
+</p>
